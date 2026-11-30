@@ -1,14 +1,15 @@
 'use strict';
 // LVB Viewer: opens route spreadsheets and shows their meters against the shared
 // locations file and the readings the tablets upload. Nothing here writes to the
-// spreadsheets. With a key allowed to save, it can make two kinds of change on GitHub: move or
-// place a meter's location (the newest location wins, so tablets take it on their next sync), and
+// spreadsheets. With a key allowed to save, it can make these changes on GitHub: move, place or
+// delete a meter's location (the newest location wins, so tablets take it on their next sync; a
+// deleted one is gone from the tablets too, until a reader saves a new one), and
 // delete uploaded readings from the backup copy, meant for finished routes. The file
 // records each deletion and the tablets, which keep their own copy, never upload it again.
 // Each route has one upload file per month: routes/<route file name> (<columns>).json.
 // The parsing and map pieces are copies of the ones in ../app.js; keep them in step.
 
-const VIEWER_VERSION = '2.3.0';
+const VIEWER_VERSION = '2.4.0';
 const GEO = { repo: 'metroutes-blip/meter-geocodes', path: 'geocodes.json', branch: 'main' };
 // Readings backup: one file per route, routes/<route file name>.json, written by the Android app.
 const READS = { repo: 'metroutes-blip/meter-reads', dir: 'routes', branch: 'main' };
@@ -424,6 +425,38 @@ async function saveMove() {
   }
 }
 
+// Removes the meter's entry from the shared file. The tablets replace their copy with the file on
+// each sync, so it disappears there too; a tablet only uploads locations it captures itself.
+async function deleteLocation(row) {
+  const route = selectedRoute();
+  const m = route?.meters.find(x => x.r === row);
+  if (!m) return;
+  const meterKey = String(m.meter || '').trim();
+  const loc = locationFor(m);
+  if (!meterKey || !loc) return;
+  const saved = [accText(loc), loc.by ? `saved by ${loc.by}` : '', dateText(loc.at)].filter(Boolean).join(' · ');
+  if (!confirm(`Delete the saved location for item ${m.item || '?'} (meter ${meterKey}), ${addressOf(m) || fullAddress(m)}?\n\n${saved}\n\nIt is removed from the shared locations file, so every tablet loses it on its next sync. The next reader at this meter saves a new one.`)) return;
+  const who = initials();
+  if (!who) { toast('Enter your initials to delete the location.'); return; }
+  cancelMove();
+  try {
+    await changeFile({
+      repo: GEO.repo, path: GEO.path, branch: GEO.branch,
+      change: data => { data.meters = { ...(data.meters || {}) }; delete data.meters[meterKey]; },
+      toText: data => geoFileText(data.meters),
+      message: `Meter locations: ${meterKey} deleted by ${who} in the LVB Viewer`,
+      missing: 'The locations file was not found.',
+      denied: 'This access key can only look. Deleting a location needs a key that may save to meter-geocodes (Contents: Read and write).',
+    });
+    delete state.locations[meterKey];
+    mapState.map?.closePopup();
+    toast(`Location deleted for item ${m.item || '?'} (meter ${meterKey}).`);
+  } catch (err) {
+    toast(err instanceof TypeError ? 'Could not reach GitHub. The location was not deleted.' : err.message, 7000);
+  }
+  await loadLocations();
+}
+
 async function runDelete(work, done) {
   try {
     await work();
@@ -613,7 +646,8 @@ function renderList() {
       <span class="m-main">
         <span class="m-addr">${esc(addressOf(m) || fullAddress(m))}</span>
         <span class="m-sub"><span class="num">${esc(m.meter)}</span>${sub ? ` · ${esc(sub)}` : ''}${state.canMove && m.meter
-          ? ` <button type="button" class="link-edit" data-move-row="${m.r}">${loc ? 'Move location' : 'Place location'}</button>` : ''}</span>
+          ? ` <button type="button" class="link-edit" data-move-row="${m.r}">${loc ? 'Move location' : 'Place location'}</button>${loc
+            ? `<button type="button" class="link-del" data-del-loc="${m.r}" title="Delete this meter's saved location">Delete location</button>` : ''}` : ''}</span>
         ${readLine(readFor(route, m), m)}
       </span>
       ${where}
@@ -738,7 +772,7 @@ function drawMap(fit) {
         <strong>Item ${esc(m.item)}</strong> · Meter ${esc(m.meter)}
         <br><span class="sub">${esc(accText(locs[i]))}${locs[i].by ? ` · saved by ${esc(locs[i].by)}` : ''}${dateText(locs[i].at) ? ` · ${esc(dateText(locs[i].at))}` : ''}</span>
         ${readFor(route, m) ? `<br>${readLine(readFor(route, m), m)}` : ''}
-        ${state.canMove ? `<br><button type="button" class="link-edit" data-move-row="${m.r}">Move location</button>` : ''}
+        ${state.canMove ? `<br><button type="button" class="link-edit" data-move-row="${m.r}">Move location</button><button type="button" class="link-del" data-del-loc="${m.r}">Delete location</button>` : ''}
         ${m.instructions ? `<br><em>${esc(m.instructions)}</em>` : ''}
       </div>`).join('');
     const marker = L.marker([locs[0].lat, locs[0].lng], { icon })
@@ -822,7 +856,9 @@ function init() {
     const delRow = e.target.closest('[data-del-row]');
     const delUpload = e.target.closest('[data-del-upload]');
     const move = e.target.closest('[data-move-row]');
+    const delLoc = e.target.closest('[data-del-loc]');
     if (move) startMove(+move.dataset.moveRow);
+    if (delLoc) deleteLocation(+delLoc.dataset.delLoc);
     if (open) openUpload(open.dataset.upload);
     if (delRow) deleteReading(+delRow.dataset.delRow);
     if (delUpload) deleteRoute(delUpload.dataset.delUpload);
