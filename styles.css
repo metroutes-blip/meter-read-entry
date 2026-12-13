@@ -289,6 +289,9 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--p
   .meter-body { grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); }
 }
 .meter-address { font-size: 26px; font-weight: 700; }
+.meter-address-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.addr-map { flex: none; gap: 6px; margin-top: 2px; }
+.addr-map .icon { width: 18px; height: 18px; }
 .meter-sub { color: var(--muted); font-size: 15px; margin-top: 2px; }
 .instructions {
   display: flex; gap: 8px; align-items: flex-start;
@@ -500,6 +503,14 @@ a.btn { text-decoration: none; color: inherit; }
 .pin-note { background: #a87400; }
 .pin-warn { background: #c2410c; }
 .pin-partial { background: #6b4fb0; }
+.pin.pin-approx { background: #fff; border: 2px dashed currentColor; box-shadow: 0 1px 3px rgba(0,0,0,.35); }
+.pin-approx.pin-todo { color: #55636f; }
+.pin-approx.pin-done { color: #1b6b3c; }
+.pin-approx.pin-note { color: #a87400; }
+.pin-approx.pin-warn { color: #c2410c; }
+.pin-approx.pin-partial { color: #6b4fb0; }
+.dot-approx { background: #fff; border: 2px dashed #55636f; box-shadow: none; }
+.pop-approx { margin-top: 6px; padding: 6px 8px; font-size: 14px; background: #f9eeda; border-radius: 6px; }
 .pop { font-size: 15px; line-height: 1.45; font-family: var(--font); }
 .pop .btn { margin-top: 8px; min-height: 40px; color: var(--primary-text); }
 .pop-meter { padding-top: 8px; }

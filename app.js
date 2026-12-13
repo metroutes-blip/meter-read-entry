@@ -1,6 +1,6 @@
 'use strict';
 
-const APP_VERSION = '0.8.3';
+const APP_VERSION = '0.8.4';
 
 // True inside the Android app (a Capacitor shell around these same files), false in a browser.
 const NATIVE = !!window.androidBridge;
@@ -820,6 +820,7 @@ async function openRoute(id) {
   rebuildContext();
   if (!prefs.get('initials', '')) askInitials();
   show('route');
+  lookUpAddresses();
 }
 
 // ── LVB's own dialogs ──────────────────────────────────────────
@@ -1096,7 +1097,10 @@ function renderMeter() {
       <span class="verify-main"><span class="verify-label">${label}</span><span class="verify-value">${esc(value)}</span></span>
     </label>` : '';
   $('#meter-info').innerHTML = `
-    <h2 class="meter-address">${esc(addressOf(m) || '(no address)')}</h2>
+    <div class="meter-address-row">
+      <h2 class="meter-address">${esc(addressOf(m) || '(no address)')}</h2>
+      <button type="button" id="btn-addr-map" class="btn small addr-map">${icon('pin')}Map</button>
+    </div>
     ${sub ? `<div class="meter-sub">${sub}</div>` : ''}
     ${m.instructions ? `<div class="instructions">${icon('alert')}<span><span class="sr-only">Instructions: </span>${esc(m.instructions)}</span></div>` : ''}
     <div class="verify">
@@ -2085,10 +2089,11 @@ function openMap(focusMeter = null) {
   mapState.fitted = false;
   setTimeout(() => {
     mapState.map.invalidateSize();
-    const loc = focusMeter && locationFor(focusMeter);
+    const saved = focusMeter && locationFor(focusMeter);
+    const loc = saved || (focusMeter && approxFor(focusMeter));
     drawMapMeters(!loc);
     if (loc) {
-      mapState.map.setView([loc.lat, loc.lng], 18);
+      mapState.map.setView([loc.lat, loc.lng], saved ? 18 : 17);
       mapState.fitted = true; // don't jump to the worker's own position
       mapState.markerFor.get(focusMeter.r)?.openPopup();
     } else if (focusMeter) {
@@ -2096,6 +2101,7 @@ function openMap(focusMeter = null) {
     }
   }, 0);
   startWatchingMe();
+  lookUpAddresses();
 }
 
 // A shared pin takes the colour of its most urgent meter.
@@ -2112,49 +2118,197 @@ function pinLabel(items) {
   return items.length === 2 ? `${items[0]}+${items[1]}` : `${items[0]}…${items.at(-1)}`;
 }
 
+// ══════════════════════════════════════════════════════════════
+//  Approximate locations — a meter with no saved GPS location still gets a pin, so the
+//  worker can see there is a read waiting there. The spot comes from the address: between
+//  the nearest saved meters on the same street on either side (the same side of the street
+//  when there are some), or else from OpenStreetMap's address search, which is sent only the
+//  street number, street and city. Estimates stay on this tablet: they are never saved as
+//  meter locations, and opening the nearest meter automatically ignores them.
+// ══════════════════════════════════════════════════════════════
+const ADDR_SEARCH_URL = 'https://nominatim.openstreetmap.org/search';
+const ADDR_SEARCH_GAP_MS = 1100;          // OpenStreetMap allows one search a second
+const ADDR_RETRY_MS = 30 * 86400000;      // an address that wasn't found is tried again after 30 days
+const ADDR_FAR_M = 40000;                 // a search result this far from the route's other meters is wrong
+const ADDR_SPAN_M = 1000;                 // don't estimate between saved meters farther apart than this
+const ADDR_NEAR_NUMBERS = 20;             // last resort: the closest known address this many numbers away
+const approx = { cache: null, queue: [], running: false, stopped: false };
+
+const houseNo = m => { const d = String(m.streetNo || '').match(/\d+/); return d ? +d[0] : null; };
+const streetKey = m => norm(`${m.street || ''} ${m.city || ''}`);
+const addrSearchKey = m => norm(`${m.streetNo || ''} ${m.street || ''}, ${m.city || ''}`);
+
+async function loadAddrCache() {
+  if (approx.cache) return approx.cache;
+  try { approx.cache = (await kv.get('addrCache')) || {}; } catch { approx.cache = {}; }
+  return approx.cache;
+}
+
+// Saved meter locations by street, for estimating the addresses between them.
+function locatedByStreet() {
+  const byStreet = new Map();
+  for (const m of state.parsed.meters) {
+    const loc = locationFor(m), n = houseNo(m);
+    if (!loc || n == null || !m.street) continue;
+    const k = streetKey(m);
+    if (!byStreet.has(k)) byStreet.set(k, []);
+    byStreet.get(k).push({ n, lat: loc.lat, lng: loc.lng });
+  }
+  return byStreet;
+}
+
+function fromNeighbours(m, byStreet) {
+  const n = houseNo(m);
+  const list = n == null ? null : byStreet.get(streetKey(m));
+  if (!list?.length) return null;
+  const same = list.find(x => x.n === n);
+  if (same) return { lat: same.lat, lng: same.lng, how: 'street' };
+  const around = arr => {
+    const lo = arr.filter(x => x.n < n).sort((a, b) => b.n - a.n)[0];
+    const hi = arr.filter(x => x.n > n).sort((a, b) => a.n - b.n)[0];
+    return lo && hi ? [lo, hi] : null;
+  };
+  const pair = around(list.filter(x => x.n % 2 === n % 2)) || around(list);
+  if (!pair) return null;
+  const [lo, hi] = pair;
+  if (distanceM(lo, hi) > ADDR_SPAN_M) return null; // too far apart to guess in between
+  const f = (n - lo.n) / (hi.n - lo.n);
+  return { lat: lo.lat + f * (hi.lat - lo.lat), lng: lo.lng + f * (hi.lng - lo.lng), how: 'street' };
+}
+
+function approxFor(m, byStreet = locatedByStreet()) {
+  const near = fromNeighbours(m, byStreet);
+  if (near) return near;
+  const hit = approx.cache?.[addrSearchKey(m)];
+  if (hit && hit.lat != null && hit.house) return { lat: hit.lat, lng: hit.lng, how: 'search' };
+  return nearestOnStreet(m, byStreet) || (hit && hit.lat != null ? { lat: hit.lat, lng: hit.lng, how: 'road' } : null);
+}
+
+// The closest known address on the same street (a saved meter, or a house the search found),
+// for a house number neither the search nor the meters around it can place.
+function nearestOnStreet(m, byStreet) {
+  const n = houseNo(m);
+  if (n == null) return null;
+  const sk = streetKey(m);
+  const known = [...(byStreet.get(sk) || []),
+    ...Object.values(approx.cache || {}).filter(v => v.house && v.street === sk && v.n != null)];
+  const best = known.filter(x => Math.abs(x.n - n) <= ADDR_NEAR_NUMBERS)
+    .sort((a, b) => Math.abs(a.n - n) - Math.abs(b.n - n))[0];
+  return best ? { lat: best.lat, lng: best.lng, how: 'near', near: best.n } : null;
+}
+
+// Middle of the route's saved locations: a search answer far from it is a different street.
+function routeCentre() {
+  const pts = state.parsed.meters.map(locationFor).filter(Boolean);
+  if (!pts.length) return null;
+  const mid = arr => arr.sort((a, b) => a - b)[arr.length >> 1];
+  return { lat: mid(pts.map(p => p.lat)), lng: mid(pts.map(p => p.lng)) };
+}
+
+// Queue the open route's addresses that still have no spot, then look them up one a second.
+async function lookUpAddresses() {
+  if (!state.parsed || approx.stopped) return;
+  const cache = await loadAddrCache();
+  const byStreet = locatedByStreet();
+  const now = Date.now();
+  const queued = new Map();
+  for (const m of state.parsed.meters) {
+    if (locationFor(m) || !m.street || houseNo(m) == null || fromNeighbours(m, byStreet)) continue;
+    const k = addrSearchKey(m), c = cache[k];
+    if (c && (c.lat != null || now - c.t < ADDR_RETRY_MS)) continue;
+    if (!queued.has(k)) queued.set(k, m);
+  }
+  approx.queue = [...queued.entries()];
+  if (approx.queue.length && !approx.running) runAddrQueue();
+}
+
+async function runAddrQueue() {
+  approx.running = true;
+  try {
+    while (approx.queue.length && navigator.onLine && !approx.stopped) {
+      const [k, m] = approx.queue.shift();
+      const q = [`${m.streetNo} ${m.street}`, m.city, 'Ontario'].filter(Boolean).join(', ');
+      let res;
+      try {
+        res = await fetch(`${ADDR_SEARCH_URL}?format=jsonv2&limit=1&addressdetails=1&countrycodes=ca&q=${encodeURIComponent(q)}`,
+          { headers: { 'Accept-Language': 'en' } });
+      } catch { break; } // no connection: try again next time the route or map is opened
+      if (res.status === 429 || res.status === 403) { approx.stopped = true; break; } // asked to slow down: stop for today
+      if (res.ok) {
+        const hit = (await res.json().catch(() => []))[0];
+        const ll = hit && { lat: +hit.lat, lng: +hit.lon };
+        const centre = routeCentre();
+        const house = !!hit?.address?.house_number;
+        const usable = ll && Number.isFinite(ll.lat) && (house || hit.addresstype === 'road')
+          && (!centre || distanceM(centre, ll) < ADDR_FAR_M);
+        approx.cache[k] = usable ? { ...ll, house, street: streetKey(m), n: houseNo(m), t: Date.now() } : { t: Date.now() };
+        try { await kv.set('addrCache', approx.cache); } catch { /* kept for this session only */ }
+        if (usable && $('#view-map').classList.contains('active')) drawMapMeters(false);
+      }
+      await new Promise(r => setTimeout(r, ADDR_SEARCH_GAP_MS));
+    }
+  } finally {
+    approx.running = false;
+  }
+}
+
 function drawMapMeters(fit) {
   if (!mapState.map) return;
   mapState.meters.clearLayers();
   mapState.markerFor.clear();
   // One pin per address: meters in the same room would otherwise stack and hide each other.
+  // Meters with no saved location are placed from their address (outlined pins).
+  const byStreet = locatedByStreet();
+  const est = new Map();
+  for (const m of state.parsed.meters) if (!locationFor(m)) { const a = approxFor(m, byStreet); if (a) est.set(m.r, a); }
   const groups = new Map();
   for (const m of state.parsed.meters) {
-    if (!locationFor(m)) continue;
+    if (!locationFor(m) && !est.has(m.r)) continue;
     const key = addressKey(m);
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(m); // already in route order
   }
   const points = [];
-  let located = 0;
+  let located = 0, placed = 0;
   for (const meters of groups.values()) {
-    located += meters.length;
+    const real = meters.find(locationFor);
+    const isApprox = !real;
+    for (const m of meters) { if (locationFor(m)) located++; else placed++; }
     const statuses = meters.map(m => meterWarnings(m).length ? 'warn' : meterStatus(m));
     const status = PIN_URGENCY.find(s => statuses.includes(s));
     const text = pinLabel(meters.map(m => m.item));
     const w = Math.max(32, 14 + text.length * 8);
     const icon = L.divIcon({
       className: '',
-      html: `<div class="pin pin-${status}" style="width:${w}px">${esc(text)}</div>`,
+      html: `<div class="pin pin-${status}${isApprox ? ' pin-approx' : ''}" style="width:${w}px">${esc(text)}</div>`,
       iconSize: [w, 32],
       iconAnchor: [w / 2, 16],
     });
-    const loc = locationFor(meters[0]); // the first in route order, as auto-open picks
+    const loc = real ? locationFor(real) : est.get(meters[0].r);
+    const note = isApprox
+      ? `<div class="pop-approx">Approximate spot, from the address${loc.how === 'street' ? ' and the saved meters near it on this street'
+        : loc.how === 'near' ? ` (next to number ${loc.near}; this house number was not found)`
+        : loc.how === 'road' ? ' (street only, the house number was not found)' : ''}. No GPS location saved yet.</div>` : '';
     const head = meters.length > 1
       ? `<strong>${esc(addressOf(meters[0]))}</strong> · ${meters.length} meters`
       : `<strong>Item ${esc(meters[0].item)} · ${esc(addressOf(meters[0]))}</strong>`;
     const rows = meters.map((m, i) => `
       <div class="pop-meter">
         ${meters.length > 1 ? `<strong>Item ${esc(m.item)}</strong> · ` : ''}Meter ${esc(m.meter)} · ${STATUS_LABEL[statuses[i]]}
+        ${m.name ? `<br>Customer: ${esc(m.name)}` : ''}
+        ${m.location ? `<br>Meter location: ${esc(m.location)}` : ''}
         ${m.instructions ? `<br><em>${esc(m.instructions)}</em>` : ''}
         <br><button type="button" class="btn btn-primary small" data-open-meter="${m.r}">Open meter</button>
       </div>`).join('');
     const marker = L.marker([loc.lat, loc.lng], { icon })
-      .bindPopup(`<div class="pop">${head}${rows}</div>`)
+      .bindPopup(`<div class="pop">${head}${note}${rows}</div>`)
       .addTo(mapState.meters);
     for (const m of meters) mapState.markerFor.set(m.r, marker);
     points.push([loc.lat, loc.lng]);
   }
-  $('#map-summary').textContent = `${located} of ${state.parsed.meters.length} meters located`;
+  const missing = state.parsed.meters.length - located - placed;
+  $('#map-summary').textContent = [`${located} of ${state.parsed.meters.length} meters located`,
+    placed ? `${placed} placed from address` : '', missing ? `${missing} not on map` : ''].filter(Boolean).join(' · ');
   if (fit && points.length) {
     mapState.map.fitBounds(points, { padding: [40, 40], maxZoom: 18 });
     mapState.fitted = true;
@@ -3058,6 +3212,12 @@ function init() {
 
   $('#menu-map').addEventListener('click', () => {
     setMenu(false);
+    saveNow();
+    openMap(state.parsed.meters[state.pos]);
+  });
+  // The Map button beside the address: the same as View map in the menu.
+  $('#meter-info').addEventListener('click', e => {
+    if (!e.target.closest('#btn-addr-map')) return;
     saveNow();
     openMap(state.parsed.meters[state.pos]);
   });
