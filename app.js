@@ -1,6 +1,6 @@
 'use strict';
 
-const APP_VERSION = '0.8.7';
+const APP_VERSION = '0.8.8';
 
 // True inside the Android app (a Capacitor shell around these same files), false in a browser.
 const NATIVE = !!window.androidBridge;
@@ -370,10 +370,15 @@ function missingPair(meter, e = entryFor(meter)) {
   return e.c ? 'u' : 'c';
 }
 
+// A note saying the meter or instrument was changed: last month's reads came from the old
+// equipment, so the new reads aren't checked against them (no re-entry, no Check, no photo).
+const NO_COMPARE = { prev: {}, avgUse: {} };
+const equipmentChanged = e => /\b(meter|instrument) changed\b/i.test(e?.comment || '');
+
 function meterWarnings(meter) {
   const e = entryFor(meter);
   if (!e) return [];
-  const ctx = state.ctx.get(meter.r);
+  const ctx = equipmentChanged(e) ? NO_COMPARE : state.ctx.get(meter.r);
   return READ_KEYS.flatMap(k => checkRead(ctx, k, e[k] || '').map(w => `${READ_LABEL[k]}: ${w}`));
 }
 function addressOf(m) {
@@ -1179,10 +1184,10 @@ function updateWarnings() {
   for (const key of READ_KEYS) {
     const text = $(`#in-${key}`).value.trim();
     const warns = key === missing ? ['Missing — this meter had both reads last time'] : checkRead(ctx, key, text);
-    const confirmed = e?.lowOk?.[key] === text;
+    const confirmed = e?.lowOk?.[key] === text || equipmentChanged({ comment: $('#in-comment').value });
     const low = !typing && isLow(m, key, text) && !confirmed;
     if (low) lows.push(key);
-    $(`#warn-${key}`).innerHTML = warns.length ? `${icon('alert')}<span>${esc(warns.join(' · '))}${confirmed ? ' · re-entered, kept' : ''}</span>` : '';
+    $(`#warn-${key}`).innerHTML = warns.length ? `${icon('alert')}<span>${esc(warns.join(' · '))}${confirmed && e?.lowOk?.[key] === text ? ' · re-entered, kept' : ''}</span>` : '';
     $(`#in-${key}`).classList.toggle('has-warn', warns.length > 0);
     $(`#in-${key}`).classList.toggle('is-low', low);
     // Use since the last read, so a slipped digit stands out while typing.
@@ -1271,8 +1276,8 @@ const isLow = (m, key, text) => {
   const p = state.ctx.get(m.r)?.prev[key];
   return !!p && /^\d+(\.\d+)?$/.test(text || '') && parseFloat(text) < cellNum(p.cell);
 };
-const lowUnconfirmed = (m, e = entryFor(m)) =>
-  READ_KEYS.filter(k => isLow(m, k, e?.[k]) && e?.lowOk?.[k] !== e[k]);
+const lowUnconfirmed = (m, e = entryFor(m)) => equipmentChanged(e) ? []
+  : READ_KEYS.filter(k => isLow(m, k, e?.[k]) && e?.lowOk?.[k] !== e[k]);
 
 async function checkLowReads(m) {
   for (const key of lowUnconfirmed(m)) {
