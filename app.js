@@ -1,6 +1,6 @@
 'use strict';
 
-const APP_VERSION = '0.8.6';
+const APP_VERSION = '0.8.7';
 
 // True inside the Android app (a Capacitor shell around these same files), false in a browser.
 const NATIVE = !!window.androidBridge;
@@ -317,6 +317,10 @@ const state = {
 function entryFor(meter) { return state.route.entries[meter.r]; }
 // Any reading value entered (not the same as counting as read: see readMissing).
 function hasRead(e) { return !!(e && (e.c || e.u || e.m)); }
+// Readings are digits with at most one decimal point. Commas and spaces are dropped as they are
+// typed ("41,200" → "41200"); anything else that isn't a number doesn't count as a read.
+const cleanRead = text => String(text ?? '').replace(/[,\s]/g, '');
+const isNumber = text => /^\d+(\.\d+)?$/.test(text || '');
 const READ_LABEL = { c: 'Corrected', u: 'Uncorrected', m: 'Metered' };
 
 // What a meter still needs before it counts as read; [] means it counts.
@@ -324,7 +328,8 @@ const READ_LABEL = { c: 'Corrected', u: 'Uncorrected', m: 'Metered' };
 //    there is no history; a missing read other than corrected is excused when the corrected read
 //    is in and a note says why;
 //  - the Meter # box ticked, and the Instrument # box too when the meter has an instrument,
-//    unless there is a note (the numbers may not match after a meter change).
+//    unless there is a note (the numbers may not match after a meter change);
+//  - every read entered is a number.
 const readMissing = (meter, e) => stillNeeded(meter, e).text;
 
 // The same, also as fields: reads (keys of READ_KEYS) and ticks (ids of the boxes).
@@ -334,7 +339,10 @@ function stillNeeded(meter, e = entryFor(meter)) {
   const noted = !!e?.comment?.trim();
   let lacking = needed.length ? needed.filter(k => !e?.[k]) : (hasRead(e) ? [] : ['c']);
   if (e?.c && noted) lacking = lacking.filter(k => k === 'c');
-  const text = lacking.map(k => k === 'c' ? 'Corrected read' : `${READ_LABEL[k]} read (or a note saying why)`);
+  const invalid = READ_KEYS.filter(k => e?.[k] && !isNumber(e[k])); // a note doesn't excuse these
+  lacking = READ_KEYS.filter(k => lacking.includes(k) || invalid.includes(k));
+  const text = lacking.map(k => invalid.includes(k) ? `${READ_LABEL[k]} read: numbers only`
+    : k === 'c' ? 'Corrected read' : `${READ_LABEL[k]} read (or a note saying why)`);
   const ticks = [];
   if (!noted) {
     if (!e?.meterOk) ticks.push('chk-meter');
@@ -379,7 +387,9 @@ function rebuildContext() {
   // (home list, Recover, backups); it depends on last month's reads, so refresh it here.
   for (const m of state.parsed.meters) {
     const e = entryFor(m);
-    if (e) e.ok = !readMissing(m, e).length;
+    if (!e) continue;
+    for (const k of READ_KEYS) if (e[k]) e[k] = cleanRead(e[k]); // saved with a comma before 0.8.7
+    e.ok = !readMissing(m, e).length;
   }
 }
 const okCount = entries => Object.values(entries).filter(e => e.ok).length;
@@ -1136,7 +1146,7 @@ function renderMeter() {
   // Readings typed during this visit stay editable until the worker moves on.
   for (const key of READ_KEYS) {
     const input = $(`#in-${key}`);
-    const locked = !!e[key];
+    const locked = isNumber(e[key]); // one that isn't a number still has to be fixed
     input.readOnly = locked;
     input.inputMode = locked ? 'none' : 'decimal';
     input.closest('.read-field').classList.toggle('is-locked', locked);
@@ -1196,9 +1206,9 @@ function captureForm() {
   const m = state.parsed.meters[state.pos];
   const prev = entryFor(m) || {};
   const next = {
-    c: $('#in-c').value.trim(),
-    u: $('#in-u').value.trim(),
-    m: $('#in-m').value.trim(),
+    c: cleanRead($('#in-c').value),
+    u: cleanRead($('#in-u').value),
+    m: cleanRead($('#in-m').value),
     comment: $('#in-comment').value.trim(),
     meterOk: !!$('#chk-meter')?.checked,
     instrOk: !!$('#chk-instr')?.checked,
@@ -1276,7 +1286,7 @@ async function checkLowReads(m) {
         input: '', maxLength: 15, placeholder: 'Re-enter the read', inputMode: 'decimal', ok: 'Save', cancel: 'Back to meter',
       });
       if (value === null) { $(`#in-${key}`).focus(); return false; }
-      const v = value.trim();
+      const v = cleanRead(value);
       if (!/^\d+(\.\d+)?$/.test(v)) { note = 'Numbers only, please.\n\n'; continue; }
       if (v === cur) { // the same again: keep it
         const e = entryFor(m);
@@ -1309,10 +1319,7 @@ async function confirmLeaveMeter() {
 
 // Puts the cursor on the first thing the meter still needs.
 function focusNeeded(m) {
-  const e = entryFor(m) || {};
-  const excused = e.c && e.comment?.trim();
-  const firstRead = READ_KEYS.find(k => state.ctx.get(m.r).prev[k] && !e[k] && !(excused && k !== 'c'))
-    || (hasRead(e) ? null : 'c');
+  const firstRead = stillNeeded(m).reads[0];
   if (firstRead) $(`#in-${firstRead}`).focus();
   else ($('#chk-meter:not(:checked)') || $('#chk-instr:not(:checked)'))?.focus();
 }
@@ -2647,7 +2654,7 @@ async function exportXlsx() {
       cell.removeAttribute('t');
 
       const asText = val.kind === 'text'
-        || (val.kind === 'read' && (isStringCell(model) || /^0\d/.test(val.value)));
+        || (val.kind === 'read' && (isStringCell(model) || /^0\d/.test(val.value) || !isNumber(val.value)));
       if (asText) {
         cell.setAttribute('t', 'inlineStr');
         const is = doc.createElementNS(NS, 'is');
@@ -2691,7 +2698,7 @@ function exportXls() {
       const addr = XLSX.utils.encode_cell({ r: m.r, c: col });
       const model = prevGroup ? ws[XLSX.utils.encode_cell({ r: m.r, c: prevGroup.col + k })] : null;
       const asText = val.kind === 'text'
-        || (val.kind === 'read' && (model?.t === 's' || /^0\d/.test(val.value)));
+        || (val.kind === 'read' && (model?.t === 's' || /^0\d/.test(val.value) || !isNumber(val.value)));
       const cell = asText
         ? { t: 's', v: String(val.value) }
         : { t: 'n', v: val.kind === 'read' ? parseFloat(val.value) : val.value };
@@ -3233,7 +3240,16 @@ function init() {
   // Meter entry
   for (const key of READ_KEYS) {
     const input = $(`#in-${key}`);
-    input.addEventListener('input', () => { updateWarnings(); captureForm(); });
+    input.addEventListener('input', () => {
+      const clean = cleanRead(input.value);
+      if (clean !== input.value) { // take the comma or space out, keeping the cursor in place
+        const at = cleanRead(input.value.slice(0, input.selectionStart)).length;
+        input.value = clean;
+        input.setSelectionRange(at, at);
+      }
+      updateWarnings();
+      captureForm();
+    });
   }
   $('#in-comment').addEventListener('input', () => { captureForm(); updateWarnings(); });
   // The comment is written in a box at the top of the screen, so the keyboard never covers it.
