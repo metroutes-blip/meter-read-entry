@@ -313,6 +313,11 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--p
 }
 .verify-row input { width: 28px; height: 28px; margin: 0; flex: none; accent-color: var(--done); }
 .verify-row.is-checked { border-color: var(--done); background: var(--done-bg); }
+/* Still needed for the meter to count as read: the colour of the "To count as read" line. */
+.verify-row.is-needed, .read-field input.is-needed {
+  background: var(--partial-bg); border-color: color-mix(in srgb, var(--partial) 45%, var(--border-strong));
+}
+.read-field input.is-needed:focus { border-color: var(--primary); }
 .verify-main { display: flex; flex-direction: column; min-width: 0; }
 .verify-label { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
 .verify-value { font: 600 20px var(--mono); overflow-wrap: anywhere; }

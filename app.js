@@ -1,6 +1,6 @@
 'use strict';
 
-const APP_VERSION = '0.8.5';
+const APP_VERSION = '0.8.6';
 
 // True inside the Android app (a Capacitor shell around these same files), false in a browser.
 const NATIVE = !!window.androidBridge;
@@ -325,18 +325,24 @@ const READ_LABEL = { c: 'Corrected', u: 'Uncorrected', m: 'Metered' };
 //    is in and a note says why;
 //  - the Meter # box ticked, and the Instrument # box too when the meter has an instrument,
 //    unless there is a note (the numbers may not match after a meter change).
-function readMissing(meter, e = entryFor(meter)) {
+const readMissing = (meter, e) => stillNeeded(meter, e).text;
+
+// The same, also as fields: reads (keys of READ_KEYS) and ticks (ids of the boxes).
+function stillNeeded(meter, e = entryFor(meter)) {
   const prev = state.ctx.get(meter.r)?.prev || {};
   const needed = READ_KEYS.filter(k => prev[k]);
   const noted = !!e?.comment?.trim();
   let lacking = needed.length ? needed.filter(k => !e?.[k]) : (hasRead(e) ? [] : ['c']);
   if (e?.c && noted) lacking = lacking.filter(k => k === 'c');
-  const out = lacking.map(k => k === 'c' ? 'Corrected read' : `${READ_LABEL[k]} read (or a note saying why)`);
+  const text = lacking.map(k => k === 'c' ? 'Corrected read' : `${READ_LABEL[k]} read (or a note saying why)`);
+  const ticks = [];
   if (!noted) {
-    const ticks = [!e?.meterOk && 'Meter #', meter.instrument && !e?.instrOk && 'Instrument #'].filter(Boolean);
-    if (ticks.length) out.push(`tick ${ticks.join(' and ')} (or add a note, e.g. Meter changed)`);
+    if (!e?.meterOk) ticks.push('chk-meter');
+    if (meter.instrument && !e?.instrOk) ticks.push('chk-instr');
+    const names = ticks.map(id => id === 'chk-meter' ? 'Meter #' : 'Instrument #');
+    if (ticks.length) text.push(`tick ${names.join(' and ')} (or add a note, e.g. Meter changed)`);
   }
-  return out;
+  return { text, reads: lacking, ticks };
 }
 
 // done: counts as read · partial: started but not complete · note: only a note · todo: nothing yet
@@ -1219,15 +1225,19 @@ function captureForm() {
 // The line at the top of the reading form: what this meter still needs to count as read.
 function renderCompletion() {
   const m = state.parsed.meters[state.pos];
-  const missing = readMissing(m);
+  const needed = stillNeeded(m), missing = needed.text;
   const el = $('#meter-status');
   el.classList.toggle('is-done', !missing.length);
   el.innerHTML = missing.length
     ? `<strong>To count as read:</strong> ${esc(missing.join(' · '))}`
     : `${icon('check')}<strong>Counts as read</strong>`;
   for (const [id, ok] of [['#chk-meter', 'meterOk'], ['#chk-instr', 'instrOk']]) {
-    $(id)?.closest('.verify-row').classList.toggle('is-checked', !!entryFor(m)?.[ok]);
+    const row = $(id)?.closest('.verify-row');
+    row?.classList.toggle('is-checked', !!entryFor(m)?.[ok]);
+    row?.classList.toggle('is-needed', needed.ticks.includes(id.slice(1)));
   }
+  // Tinted like the line above the boxes, until filled in.
+  for (const key of READ_KEYS) $(`#in-${key}`).classList.toggle('is-needed', needed.reads.includes(key));
   renderCompleteButton();
 }
 
