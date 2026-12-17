@@ -1,6 +1,6 @@
 'use strict';
 
-const APP_VERSION = '0.8.4';
+const APP_VERSION = '0.8.5';
 
 // True inside the Android app (a Capacitor shell around these same files), false in a browser.
 const NATIVE = !!window.androidBridge;
@@ -26,6 +26,7 @@ const ICON_PATHS = {
   alert: '<circle cx="12" cy="12" r="9"/><path d="M12 8v5"/><path d="M12 16.5v.5"/>',
   check: '<path d="M5 12l5 5L20 7"/>',
   chevron: '<path d="M9 6l6 6-6 6"/>',
+  search: '<circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/>',
   sheet: '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/><path d="M9 13l6 5"/><path d="M15 13l-6 5"/>',
 };
 const icon = name => `<svg class="icon" viewBox="0 0 24 24" aria-hidden="true">${ICON_PATHS[name]}</svg>`;
@@ -921,6 +922,11 @@ function renderRoute() {
   renderMeterList();
 }
 
+// q: what was typed, through norm(). The whole address counts too, so "288 consumers" finds it.
+const meterMatches = (m, q) =>
+  [m.item, m.meter, m.instrument, m.miniId, m.streetNo, m.street, m.misc, m.name, m.city, m.location, addressOf(m)]
+    .some(v => norm(v).includes(q));
+
 function filteredMeters() {
   const q = norm(state.query);
   return state.parsed.meters.filter(m => {
@@ -928,9 +934,7 @@ function filteredMeters() {
     if (state.filter === 'todo' && (status === 'done' || status === 'note')) return false; // Left = not closed
     if (state.filter === 'done' && status !== 'done') return false;
     if (state.filter === 'flag' && !meterWarnings(m).length) return false;
-    if (!q) return true;
-    return [m.item, m.meter, m.instrument, m.miniId, m.streetNo, m.street, m.misc, m.name, m.city, m.location]
-      .some(v => norm(v).includes(q));
+    return !q || meterMatches(m, q);
   });
 }
 
@@ -984,7 +988,7 @@ function renderMeterList() {
 }
 
 // ── Meter entry ────────────────────────────────────────────────
-const COMMENT_CHIPS = ['No access', 'Locked gate', 'Instrument changed', 'Meter damaged', 'Battery exchange', 'Instrument display off', 'Meter changed'];
+const COMMENT_CHIPS = ['No access', 'Locked gate', 'No U-Read', 'Instrument changed', 'Meter damaged', 'Battery exchange', 'Instrument display off', 'Meter changed'];
 // These two ask for the new number and put it in the note; the matching tick no longer applies.
 const CHANGE_CHIPS = {
   'Meter changed': { what: 'meter', box: '#chk-meter' },
@@ -1099,6 +1103,7 @@ function renderMeter() {
   $('#meter-info').innerHTML = `
     <div class="meter-address-row">
       <h2 class="meter-address">${esc(addressOf(m) || '(no address)')}</h2>
+      <button type="button" id="btn-find" class="btn small find-btn" aria-label="Find a meter">${icon('search')}</button>
       <button type="button" id="btn-addr-map" class="btn small addr-map">${icon('pin')}Map</button>
     </div>
     ${sub ? `<div class="meter-sub">${sub}</div>` : ''}
@@ -1169,6 +1174,7 @@ function updateWarnings() {
     const use = p && /^\d+(\.\d+)?$/.test(text) ? parseFloat(text) - cellNum(p.cell) : NaN;
     $(`#delta-${key}`).textContent = !warns.length && use >= 0 ? `+${Number(use.toFixed(2))} since last` : '';
   }
+  renderCompleteButton();
   const alert = $('#low-alert');
   alert.hidden = !lows.length;
   $('#meter-status').hidden = lows.length > 0;
@@ -1222,6 +1228,16 @@ function renderCompletion() {
   for (const [id, ok] of [['#chk-meter', 'meterOk'], ['#chk-instr', 'instrOk']]) {
     $(id)?.closest('.verify-row').classList.toggle('is-checked', !!entryFor(m)?.[ok]);
   }
+  renderCompleteButton();
+}
+
+// A meter is closed once it counts as read, or has only a note giving the no-read reason.
+const isClosed = m => ['done', 'note'].includes(meterStatus(m));
+
+// Solid green once Complete would go through; outlined while something is still needed.
+function renderCompleteButton() {
+  const m = state.parsed.meters[state.pos];
+  $('#btn-complete').classList.toggle('is-ready', isClosed(m) && !lowUnconfirmed(m).length);
 }
 
 // Before moving off a meter that was started but doesn't count as read yet, ask first.
@@ -1277,13 +1293,86 @@ async function confirmLeaveMeter() {
   const missing = readMissing(m);
   if (await appConfirm(`This meter doesn't count as read yet. Still needed:\n\n• ${missing.join('\n• ')}\n\nLeave it anyway? It will show as Incomplete.`,
     { ok: 'Leave anyway', cancel: 'Stay' })) return true;
+  focusNeeded(m);
+  return false;
+}
+
+// Puts the cursor on the first thing the meter still needs.
+function focusNeeded(m) {
   const e = entryFor(m) || {};
   const excused = e.c && e.comment?.trim();
   const firstRead = READ_KEYS.find(k => state.ctx.get(m.r).prev[k] && !e[k] && !(excused && k !== 'c'))
     || (hasRead(e) ? null : 'c');
   if (firstRead) $(`#in-${firstRead}`).focus();
   else ($('#chk-meter:not(:checked)') || $('#chk-instr:not(:checked)'))?.focus();
-  return false;
+}
+
+// Saves this meter and opens the next unread one, if there is one.
+function goNextUnread() {
+  dingIfRead();
+  saveNow();
+  const idx = nextUnread();
+  if (idx < 0) { toast('All meters have reads or notes.'); return; }
+  openMeter(idx);
+}
+
+// Complete: the same checks as Next unread, but a meter that still needs something can't be left.
+let completing = false;
+async function completeMeter() {
+  if (completing) return; // a double tap must not land on the meter that opens next
+  completing = true;
+  try {
+    const m = state.parsed.meters[state.pos];
+    if (!(await checkLowReads(m))) return;
+    if (!isClosed(m)) {
+      await appAlert(`This meter isn't complete yet. Still needed:\n\n• ${readMissing(m).join('\n• ')}\n\nIf it can't be read, add a comment saying why.`);
+      focusNeeded(m);
+      return;
+    }
+    if (photoNeeded(m) && !(await askPhoto(m))) return;
+    goNextUnread();
+  } finally {
+    setTimeout(() => { completing = false; }, 400);
+  }
+}
+
+// ── Find a meter from the reading screen ──
+const FIND_MAX = 40;
+function renderFind() {
+  const q = norm($('#find-input').value);
+  const list = $('#find-list');
+  if (!q) { list.innerHTML = ''; $('#find-count').textContent = 'Type a meter number, street, customer or item number.'; return; }
+  const hits = state.parsed.meters.map((m, i) => ({ m, i })).filter(x => meterMatches(x.m, q));
+  hits.sort((a, b) => (norm(b.m.item) === q) - (norm(a.m.item) === q)); // that exact item number first
+  $('#find-count').textContent = !hits.length ? 'No meters match.'
+    : hits.length > FIND_MAX ? `First ${FIND_MAX} of ${hits.length} meters. Type more to narrow it down.`
+    : `${hits.length} meter${hits.length > 1 ? 's' : ''}`;
+  list.innerHTML = hits.slice(0, FIND_MAX).map(({ m, i }) => `
+    <li><button type="button" class="meter-row" data-pos="${i}">
+      <span class="item-no">${esc(m.item || '–')}</span>
+      <span class="meter-row-main">
+        <span class="strong">${esc(addressOf(m) || '(no address)')}</span>
+        <span class="muted small"><span class="mono">${esc(m.meter)}</span>${m.name ? ' · ' + esc(m.name) : ''}</span>
+      </span>
+      <span class="meter-row-status">${statusChip(m)}</span>
+    </button></li>`).join('');
+  list.scrollTop = 0;
+}
+
+function openFind() {
+  $('#find-input').value = '';
+  renderFind();
+  $('#find-dialog').showModal();
+  $('#find-input').focus();
+}
+
+async function goToFound(pos) {
+  $('#find-input').blur();
+  $('#find-dialog').close();
+  if (pos === state.pos || !(await confirmLeaveMeter())) return;
+  dingIfRead();
+  saveNow();
+  openMeter(pos);
 }
 
 // ── Photo of a Check reading ──
@@ -3217,6 +3306,7 @@ function init() {
   });
   // The Map button beside the address: the same as View map in the menu.
   $('#meter-info').addEventListener('click', e => {
+    if (e.target.closest('#btn-find')) { openFind(); return; }
     if (!e.target.closest('#btn-addr-map')) return;
     saveNow();
     openMap(state.parsed.meters[state.pos]);
@@ -3244,12 +3334,22 @@ function init() {
   $('#btn-prev').addEventListener('click', async () => { if (!(await confirmLeaveMeter())) return; saveNow(); openMeter(state.pos - 1); });
   $('#btn-next').addEventListener('click', async () => { if (!(await confirmLeaveMeter())) return; dingIfRead(); saveNow(); openMeter(state.pos + 1); });
   $('#btn-next-todo').addEventListener('click', async () => {
-    if (!(await confirmLeaveMeter())) return;
-    dingIfRead();
-    saveNow();
-    const idx = nextUnread();
-    if (idx < 0) { toast('All meters have reads or notes.'); return; }
-    openMeter(idx);
+    if (await confirmLeaveMeter()) goNextUnread();
+  });
+  $('#btn-complete').addEventListener('click', completeMeter);
+
+  // Find a meter: the magnifying glass beside Map.
+  $('#find-input').addEventListener('input', renderFind);
+  $('#find-input').addEventListener('keydown', e => {
+    if (e.key !== 'Enter') return;
+    e.preventDefault(); // Enter would close the box
+    const rows = $$('#find-list [data-pos]');
+    if (rows.length === 1) goToFound(+rows[0].dataset.pos);
+    else e.target.blur(); // put the keyboard away to show more of the list
+  });
+  $('#find-list').addEventListener('click', e => {
+    const row = e.target.closest('[data-pos]');
+    if (row) goToFound(+row.dataset.pos);
   });
 
   // Swipe left/right on the info card to move between meters.

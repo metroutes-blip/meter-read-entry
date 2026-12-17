@@ -289,7 +289,10 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--p
   .meter-body { grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); }
 }
 .meter-address { font-size: 26px; font-weight: 700; }
-.meter-address-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.meter-address-row { display: flex; align-items: flex-start; gap: 8px; }
+.meter-address { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.btn.find-btn { flex: none; width: 48px; padding: 0; margin-top: 2px; }
+.find-btn .icon { width: 20px; height: 20px; }
 .addr-map { flex: none; gap: 6px; margin-top: 2px; }
 .addr-map .icon { width: 18px; height: 18px; }
 .meter-sub { color: var(--muted); font-size: 15px; margin-top: 2px; }
@@ -399,6 +402,10 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--p
   background: var(--surface); border-top: 1px solid var(--border);
 }
 
+/* Complete: across the top of the bar. Solid once the meter has everything it needs. */
+.btn-complete { grid-column: 1 / -1; gap: 8px; font-size: 18px; font-weight: 700; border: 2px solid var(--done); color: var(--done); }
+.btn-complete.is-ready { background: var(--done); color: var(--surface); }
+
 /* ── Export dialog ───────────────────────────────────────── */
 dialog {
   border: 0; border-radius: 20px; padding: 0;
@@ -456,6 +463,12 @@ dialog::backdrop { background: rgba(14, 26, 34, .55); }
 .comment-meter { margin: -8px 0 0; }
 .comment-dialog textarea { width: 100%; min-height: 120px; font-size: 18px; resize: vertical; }
 #in-comment[readonly] { cursor: pointer; }
+/* Find a meter: pinned at the top too; the results scroll in what is left above the keyboard. */
+.find-dialog { margin: max(12px, env(safe-area-inset-top)) auto auto; width: min(640px, calc(100vw - 24px)); }
+.find-dialog .search-box { flex: none; }
+.find-count { margin: -6px 0; }
+.find-list { max-height: calc(100dvh - 220px); overflow-y: auto; overscroll-behavior: contain; }
+.find-list:empty { display: none; }
 /* Photo of a Check reading */
 .photo-dialog { width: min(720px, calc(100vw - 24px)); }
 .photo-why { margin: -8px 0 0; color: var(--warn); font-weight: 600; }
@@ -526,6 +539,8 @@ a.btn { text-decoration: none; color: inherit; }
   max-width: calc(100vw - 32px); z-index: 50;
 }
 .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+/* Reading screen: clear of Complete and the Prev / Next bar. */
+body:has(#view-meter.active) .toast { bottom: calc(140px + env(safe-area-inset-bottom)); }
 
 @media (max-width: 560px) {
   .home-body, .route-body, .meter-body { padding: 12px; }
@@ -595,9 +610,9 @@ a.btn { text-decoration: none; color: inherit; }
    tablet held upright shows everything, from the address to Prev / Next, without scrolling:
    Meter # and Instrument # side by side, Corrected and Uncorrected side by side. */
 @media (min-width: 561px) {
-  .meter-body { padding: 10px 12px; gap: 10px; }
-  .meter-side { gap: 10px; }
-  .meter-info { padding: 12px 14px; }
+  .meter-body { padding: 8px 12px; gap: 8px; }
+  .meter-side { gap: 8px; }
+  .meter-info { padding: 10px 14px; }
   .meter-address { font-size: 22px; line-height: 1.2; }
   .meter-sub { font-size: 14px; }
   .instructions { margin-top: 8px; padding: 6px 10px; font-size: 15px; }
@@ -608,8 +623,8 @@ a.btn { text-decoration: none; color: inherit; }
   .info-row span:last-child { font-size: 15px; }
 
   .meter-form {
-    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 12px;
-    padding: 12px 14px; align-content: start;
+    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 12px;
+    padding: 10px 14px; align-content: start;
   }
   .meter-form > * { grid-column: 1 / -1; }
   .meter-form > .read-field[data-key="c"], .meter-form > .read-field[data-key="u"] { grid-column: auto; }
@@ -634,4 +649,7 @@ a.btn { text-decoration: none; color: inherit; }
   .meter-loc { flex-wrap: wrap; }
   .loc-actions { width: 100%; }
   .loc-actions .btn { flex: 1 1 0; }
+  /* Complete shares the Prev / Next row: a row of its own would push the date off the screen. */
+  .meter-nav { grid-template-columns: 1.4fr 1fr 1.2fr 1.4fr; }
+  .btn-complete { grid-column: auto; }
 }
